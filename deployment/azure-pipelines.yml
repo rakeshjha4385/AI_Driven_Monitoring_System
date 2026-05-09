@@ -1,0 +1,22 @@
+trigger:
+- main
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+- task: UsePythonVersion@0
+  inputs:
+    versionSpec: '3.11'
+
+- script: |
+    pip install -r requirements.txt
+  displayName: Install Dependencies
+
+- script: |
+    pytest src/tests/
+  displayName: Run Unit Tests
+
+- script: |
+    docker build -t ai-monitoring .
+  displayName: Build Docker Image

@@ -1,0 +1,13 @@
+pyspark
+scikit-learn
+numpy
+pandas
+tensorflow
+streamlit
+mlflow
+shap
+lime
+python-dotenv
+openai
+pytest
+kafka-python
