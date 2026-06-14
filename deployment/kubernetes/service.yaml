@@ -1,0 +1,40 @@
+# =============================================================================
+#  Kubernetes Services — AI-Driven Monitoring System
+# =============================================================================
+
+# ---- MLflow Service --------------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow-service
+  namespace: monitoring
+  labels:
+    app: mlflow-server
+spec:
+  selector:
+    app: mlflow-server
+  ports:
+    - name: http
+      protocol: TCP
+      port: 5000
+      targetPort: 5000
+  type: ClusterIP   # internal only; exposed via Ingress if needed
+
+---
+# ---- Dashboard Service -----------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard-service
+  namespace: monitoring
+  labels:
+    app: ai-monitoring-dashboard
+spec:
+  selector:
+    app: ai-monitoring-dashboard
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8501
+  type: ClusterIP   # exposed externally via Ingress

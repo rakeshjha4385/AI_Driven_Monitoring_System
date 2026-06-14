@@ -1,26 +1,190 @@
-name: AI Monitoring CI
+# =============================================================================
+#  GitHub Actions — CI/CD Pipeline
+#  AI-Driven Monitoring System | MTech AI/ML Dissertation
+#
+#  Stages
+#  ------
+#  1. lint        → flake8 + black (check only)
+#  2. test        → pytest with coverage report
+#  3. build       → docker build + push to GitHub Container Registry (GHCR)
+#  4. deploy-dev  → deploy to dev via docker-compose (on push to main)
+#
+#  Required secrets (Settings → Secrets → Actions)
+#  ------------------------------------------------
+#  GHCR_TOKEN      → GitHub PAT with write:packages scope
+#  DEV_SSH_HOST    → SSH host of dev server (optional, for remote deploy)
+#  DEV_SSH_USER    → SSH user
+#  DEV_SSH_KEY     → Private key for SSH
+# =============================================================================
+
+name: CI/CD — AI Monitoring System
 
 on:
   push:
-    branches:
-      - main
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/ai-monitoring-system
 
 jobs:
-  build:
-
+  # ---------------------------------------------------------------------------
+  # Job 1: Lint
+  # ---------------------------------------------------------------------------
+  lint:
+    name: Lint (flake8 + black)
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v3
-
-      - name: Set up Python
-        uses: actions/setup-python@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install linting tools
+        run: pip install flake8 black
+
+      - name: flake8 — style & syntax check
+        run: flake8 src/ --max-line-length=120 --exclude=__pycache__ --count --statistics
+
+      - name: black — formatting check
+        run: black --check --line-length=120 src/
+
+  # ---------------------------------------------------------------------------
+  # Job 2: Test
+  # ---------------------------------------------------------------------------
+  test:
+    name: Unit Tests (pytest)
+    runs-on: ubuntu-latest
+    needs: lint
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov
 
-      - name: Run tests
-        run: pytest src/tests/
+      - name: Run tests with coverage
+        env:
+          ENV: dev
+          PYTHONPATH: .
+          MLFLOW_TRACKING_URI: sqlite:///mlflow_test.db
+          CLOUD_PROVIDER: local
+          REFERENCE_DATA_PATH: data/raw/reference_data.csv
+          CURRENT_DATA_PATH: data/raw/current_data.csv
+        run: |
+          pytest src/tests/ \
+            --cov=src \
+            --cov-report=xml:coverage.xml \
+            --cov-report=term-missing \
+            -v
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Build & Push Docker image
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name == 'push'
+
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tags }}
+      image_digest: ${{ steps.push.outputs.digest }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push Docker image
+        id: push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          target: runtime
+
+  # ---------------------------------------------------------------------------
+  # Job 4: Deploy to Dev (only on push to main)
+  # ---------------------------------------------------------------------------
+  deploy-dev:
+    name: Deploy to Dev
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    environment: dev
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy via Docker Compose (local runner / self-hosted)
+        # If your CI runner IS the dev server, deploy directly:
+        env:
+          ENV: dev
+          IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+        run: |
+          echo "Deploying image: $IMAGE_TAG"
+          docker compose pull
+          docker compose up -d --remove-orphans mlflow dashboard
+          echo "Deployment complete — dashboard: http://localhost:8501"
+
+      # Alternatively, deploy to a remote server via SSH:
+      # - name: Deploy to remote dev server via SSH
+      #   uses: appleboy/ssh-action@v1
+      #   with:
+      #     host: ${{ secrets.DEV_SSH_HOST }}
+      #     username: ${{ secrets.DEV_SSH_USER }}
+      #     key: ${{ secrets.DEV_SSH_KEY }}
+      #     script: |
+      #       cd /opt/ai-monitoring-system
+      #       git pull origin main
+      #       docker compose pull
+      #       docker compose up -d --remove-orphans

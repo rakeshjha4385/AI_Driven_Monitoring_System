@@ -1,0 +1,187 @@
+# =============================================================================
+#  Kubernetes Deployment — AI-Driven Monitoring System
+#  Namespace: monitoring
+# =============================================================================
+
+# ---- Namespace -------------------------------------------------------------
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app: ai-monitoring-system
+
+---
+# ---- MLflow Tracking Server ------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow-server
+  namespace: monitoring
+  labels:
+    app: mlflow-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mlflow-server
+  template:
+    metadata:
+      labels:
+        app: mlflow-server
+    spec:
+      containers:
+        - name: mlflow
+          image: ghcr.io/YOUR_ORG/ai-monitoring-system:latest
+          command:
+            - mlflow
+            - server
+            - --host=0.0.0.0
+            - --port=5000
+            - --backend-store-uri=sqlite:////data/mlflow.db
+            - --default-artifact-root=/data/mlruns
+          ports:
+            - containerPort: 5000
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: sqlite:////data/mlflow.db
+          volumeMounts:
+            - name: mlflow-storage
+              mountPath: /data
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: mlflow-storage
+          persistentVolumeClaim:
+            claimName: mlflow-pvc
+
+---
+# ---- Streamlit Dashboard ---------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-monitoring-dashboard
+  namespace: monitoring
+  labels:
+    app: ai-monitoring-dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-monitoring-dashboard
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ai-monitoring-dashboard
+    spec:
+      containers:
+        - name: dashboard
+          image: ghcr.io/YOUR_ORG/ai-monitoring-system:latest
+          command:
+            - streamlit
+            - run
+            - src/dashboard/app.py
+            - --server.port=8501
+            - --server.address=0.0.0.0
+            - --server.headless=true
+            - --browser.gatherUsageStats=false
+          ports:
+            - containerPort: 8501
+          envFrom:
+            - secretRef:
+                name: monitoring-secrets
+          env:
+            - name: ENV
+              value: prod
+            - name: PYTHONPATH
+              value: /app
+            - name: MLFLOW_TRACKING_URI
+              value: http://mlflow-service:5000
+          volumeMounts:
+            - name: data-volume
+              mountPath: /app/data
+          livenessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: 8501
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: 8501
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+      volumes:
+        - name: data-volume
+          persistentVolumeClaim:
+            claimName: data-pvc
+
+---
+# ---- Persistent Volume Claims ----------------------------------------------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mlflow-pvc
+  namespace: monitoring
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-pvc
+  namespace: monitoring
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+
+---
+# ---- Secrets placeholder (values injected by CI/CD or Sealed Secrets) ------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: monitoring-secrets
+  namespace: monitoring
+type: Opaque
+# stringData:
+#   CLOUD_PROVIDER: gcp
+#   SLACK_WEBHOOK_URL: https://hooks.slack.com/...
+#   ALERT_EMAIL_TO: team@company.com

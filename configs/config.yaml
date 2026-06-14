@@ -1,0 +1,104 @@
+# =============================================================================
+# AI-Driven Monitoring System — Central Configuration
+# =============================================================================
+# Environment-specific values (credentials, URIs, bucket names) must be set
+# via environment variables or a .env.<environment> file.
+# This file controls behaviour; .env files control connectivity.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Environment
+# ---------------------------------------------------------------------------
+environment: ${ENV:dev}                     # dev | qa | prod
+cloud_provider: ${CLOUD_PROVIDER:local}     # local | aws | azure | gcp
+
+# ---------------------------------------------------------------------------
+# MLflow
+# ---------------------------------------------------------------------------
+mlflow:
+  tracking_uri: ${MLFLOW_TRACKING_URI:http://localhost:5000}
+  experiment_name: AI_Monitoring_System
+  run_name: pipeline_run
+
+# ---------------------------------------------------------------------------
+# Bronze Layer — Data Source
+# ---------------------------------------------------------------------------
+# Paths are relative for local; full URIs for cloud.
+#   aws   : s3://bucket/prefix/file.csv
+#   azure : container/blob.csv
+#   gcp   : gs://bucket/blob.csv
+bronze:
+  reference_data: ${REFERENCE_DATA_PATH:data/raw/reference_data.csv}
+  current_data:   ${CURRENT_DATA_PATH:data/raw/current_data.csv}
+
+# ---------------------------------------------------------------------------
+# Drift Detection
+# ---------------------------------------------------------------------------
+drift:
+  monitored_columns:
+    - sales
+    - inventory
+    - price
+  psi_thresholds:
+    no_drift:      0.10
+    moderate_drift: 0.25
+    # >= 0.25 => Significant Drift
+
+# ---------------------------------------------------------------------------
+# Anomaly Detection
+# ---------------------------------------------------------------------------
+anomaly:
+  algorithm: IsolationForest
+  contamination: 0.05
+  n_estimators: 100
+  random_state: 42
+
+# ---------------------------------------------------------------------------
+# Alert Thresholds
+# ---------------------------------------------------------------------------
+alerts:
+  anomaly_percentage_threshold: 0.10   # > 10% triggers alert
+  psi_significant_threshold:    0.25
+  ks_p_value_threshold:         0.05
+
+# ---------------------------------------------------------------------------
+# Stakeholder Notifications
+# ---------------------------------------------------------------------------
+notifications:
+  # Comma-separated list of recipient emails (override via env var)
+  email_to:   ${ALERT_EMAIL_TO:}
+  email_from: ${ALERT_EMAIL_FROM:}
+
+  # Slack (works across all providers — leave blank to disable)
+  slack_webhook: ${SLACK_WEBHOOK_URL:}
+
+  # AWS-specific
+  aws:
+    sns_topic_arn: ${AWS_SNS_TOPIC_ARN:}
+    region:        ${AWS_REGION:us-east-1}
+
+  # Azure-specific
+  azure:
+    service_bus_queue: ${AZURE_SERVICE_BUS_QUEUE:monitoring-alerts}
+
+  # GCP-specific
+  gcp:
+    pubsub_topic: ${GCP_PUBSUB_TOPIC:monitoring-alerts}
+
+# ---------------------------------------------------------------------------
+# SMTP (universal email fallback — all providers)
+# ---------------------------------------------------------------------------
+smtp:
+  host:     ${SMTP_HOST:}
+  port:     ${SMTP_PORT:587}
+  user:     ${SMTP_USER:}
+  password: ${SMTP_PASSWORD:}
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+logging:
+  log_dir: logs
+  log_file: pipeline.log
+  max_bytes: 5242880    # 5 MB
+  backup_count: 5
