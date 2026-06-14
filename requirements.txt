@@ -11,3 +11,19 @@ python-dotenv
 openai
 pytest
 kafka-python
+ollama
+
+# Cloud provider SDKs — install only the one matching CLOUD_PROVIDER
+# AWS
+boto3
+
+# Azure
+azure-storage-blob
+azure-identity
+azure-keyvault-secrets
+azure-servicebus
+
+# GCP
+google-cloud-storage
+google-cloud-pubsub
+google-cloud-secret-manager

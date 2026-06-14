@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# MLflow runtime artefacts (mounted as volumes in docker-compose)
+mlruns/
+mlflow.db
+
+# Logs
+logs/
+*.log
+
+# Processed data (mounted as volume)
+data/processed/
+data/drift_reference/
+
+# Test cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Git
+.git/
+.gitignore
+
+# CI/CD
+.github/
+deployment/
+
+# Secrets — never bake into image
+.env
+.env.*
+!.env.example

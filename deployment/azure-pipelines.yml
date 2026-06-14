@@ -1,22 +1,199 @@
+# =============================================================================
+#  Azure Pipelines — CI/CD
+#  AI-Driven Monitoring System | MTech AI/ML Dissertation
+#
+#  Stages
+#  ------
+#  1. Lint & Test  → flake8 + pytest with coverage
+#  2. Build        → docker build + push to Azure Container Registry (ACR)
+#  3. Deploy Dev   → update Azure Container App / AKS deployment
+#
+#  Required pipeline variables (Library → Variable Groups → cicd-vars)
+#  -------------------------------------------------------------------
+#  ACR_NAME         → your ACR name, e.g. myacr
+#  ACR_LOGIN_SERVER → myacr.azurecr.io
+#  ACR_USERNAME     → Service Principal / admin user
+#  ACR_PASSWORD     → (secret) SP password / admin password
+#  AKS_RESOURCE_GROUP  → resource group of AKS cluster (optional)
+#  AKS_CLUSTER_NAME    → AKS cluster name (optional)
+# =============================================================================
+
 trigger:
-- main
+  branches:
+    include:
+      - main
+      - develop
 
-pool:
-  vmImage: ubuntu-latest
+pr:
+  branches:
+    include:
+      - main
 
-steps:
-- task: UsePythonVersion@0
-  inputs:
-    versionSpec: '3.11'
+variables:
+  pythonVersion: "3.11"
+  imageName: "ai-monitoring-system"
+  imageTag: "$(Build.BuildId)"
+  PYTHONPATH: "."
 
-- script: |
-    pip install -r requirements.txt
-  displayName: Install Dependencies
+stages:
+  # ---------------------------------------------------------------------------
+  # Stage 1: CI — Lint + Test
+  # ---------------------------------------------------------------------------
+  - stage: CI
+    displayName: "CI — Lint & Test"
+    jobs:
+      - job: LintAndTest
+        displayName: "Lint (flake8) + Unit Tests (pytest)"
+        pool:
+          vmImage: ubuntu-latest
 
-- script: |
-    pytest src/tests/
-  displayName: Run Unit Tests
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(pythonVersion)
+              addToPath: true
+            displayName: "Set up Python $(pythonVersion)"
 
-- script: |
-    docker build -t ai-monitoring .
-  displayName: Build Docker Image
+          - script: |
+              python -m pip install --upgrade pip
+              pip install flake8 black pytest pytest-cov
+              pip install -r requirements.txt
+            displayName: "Install dependencies"
+
+          - script: |
+              flake8 src/ --max-line-length=120 --exclude=__pycache__ --count --statistics
+            displayName: "Lint — flake8"
+            continueOnError: false
+
+          - script: |
+              black --check --line-length=120 src/
+            displayName: "Lint — black (format check)"
+            continueOnError: true   # warn only
+
+          - script: |
+              pytest src/tests/ \
+                --cov=src \
+                --cov-report=xml:$(Build.SourcesDirectory)/coverage.xml \
+                --cov-report=html:$(Build.SourcesDirectory)/htmlcov \
+                --junitxml=$(Build.SourcesDirectory)/test-results.xml \
+                -v
+            displayName: "Unit Tests — pytest"
+            env:
+              ENV: dev
+              PYTHONPATH: $(System.DefaultWorkingDirectory)
+              MLFLOW_TRACKING_URI: sqlite:///mlflow_test.db
+              CLOUD_PROVIDER: local
+              REFERENCE_DATA_PATH: data/raw/reference_data.csv
+              CURRENT_DATA_PATH: data/raw/current_data.csv
+
+          - task: PublishTestResults@2
+            inputs:
+              testResultsFiles: "test-results.xml"
+              testRunTitle: "AI Monitoring — Unit Tests"
+            condition: always()
+            displayName: "Publish test results"
+
+          - task: PublishCodeCoverageResults@1
+            inputs:
+              codeCoverageTool: Cobertura
+              summaryFileLocation: "$(Build.SourcesDirectory)/coverage.xml"
+              reportDirectory: "$(Build.SourcesDirectory)/htmlcov"
+            condition: always()
+            displayName: "Publish coverage report"
+
+  # ---------------------------------------------------------------------------
+  # Stage 2: Build & Push Docker Image to ACR
+  # ---------------------------------------------------------------------------
+  - stage: Build
+    displayName: "Build & Push Docker Image"
+    dependsOn: CI
+    condition: succeeded()
+    variables:
+      - group: cicd-vars   # contains ACR_NAME, ACR_LOGIN_SERVER, etc.
+
+    jobs:
+      - job: DockerBuild
+        displayName: "Build + push to ACR"
+        pool:
+          vmImage: ubuntu-latest
+
+        steps:
+          - task: Docker@2
+            displayName: "Log in to Azure Container Registry"
+            inputs:
+              command: login
+              containerRegistry: "$(ACR_LOGIN_SERVER)"
+
+          - task: Docker@2
+            displayName: "Build Docker image"
+            inputs:
+              command: build
+              dockerfile: "$(Build.SourcesDirectory)/Dockerfile"
+              buildContext: "$(Build.SourcesDirectory)"
+              repository: "$(ACR_LOGIN_SERVER)/$(imageName)"
+              tags: |
+                $(imageTag)
+                latest
+              arguments: "--target runtime"
+
+          - task: Docker@2
+            displayName: "Push Docker image to ACR"
+            inputs:
+              command: push
+              repository: "$(ACR_LOGIN_SERVER)/$(imageName)"
+              tags: |
+                $(imageTag)
+                latest
+
+          - script: |
+              echo "##vso[task.setvariable variable=DOCKER_IMAGE;isOutput=true]$(ACR_LOGIN_SERVER)/$(imageName):$(imageTag)"
+            name: SetImageVar
+            displayName: "Export image tag as pipeline variable"
+
+  # ---------------------------------------------------------------------------
+  # Stage 3: Deploy to Dev
+  # ---------------------------------------------------------------------------
+  - stage: DeployDev
+    displayName: "Deploy — Dev"
+    dependsOn: Build
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      - group: cicd-vars
+
+    jobs:
+      - deployment: DeployToAKSDev
+        displayName: "Deploy to AKS dev namespace"
+        pool:
+          vmImage: ubuntu-latest
+        environment: dev
+
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: "Set AKS context"
+                  inputs:
+                    azureSubscription: "AzureServiceConnection"
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az aks get-credentials \
+                        --resource-group $(AKS_RESOURCE_GROUP) \
+                        --name $(AKS_CLUSTER_NAME) \
+                        --overwrite-existing
+
+                - script: |
+                    # Update image tag in Kubernetes deployment
+                    kubectl set image deployment/ai-monitoring-dashboard \
+                      dashboard=$(ACR_LOGIN_SERVER)/$(imageName):$(Build.BuildId) \
+                      -n monitoring
+                    kubectl rollout status deployment/ai-monitoring-dashboard \
+                      -n monitoring --timeout=120s
+                  displayName: "Rolling update — dashboard"
+
+                - script: |
+                    kubectl set image deployment/ai-monitoring-pipeline \
+                      pipeline=$(ACR_LOGIN_SERVER)/$(imageName):$(Build.BuildId) \
+                      -n monitoring
+                  displayName: "Update pipeline job image"

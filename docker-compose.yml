@@ -1,9 +1,110 @@
-version: '3.8'
+# =============================================================================
+#  AI-Driven Monitoring System — docker-compose
+#
+#  Services
+#  --------
+#  pipeline   → run the full monitoring pipeline once and exit
+#  dashboard  → Streamlit UI  (http://localhost:8501)
+#  mlflow     → MLflow tracking server UI  (http://localhost:5000)
+#
+#  Usage
+#  -----
+#  docker compose up --build            # start dashboard + mlflow
+#  docker compose run --rm pipeline     # run pipeline manually
+#  docker compose up --build dashboard  # dashboard only
+# =============================================================================
+
+version: "3.9"
+
+x-common: &common
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: runtime
+  env_file:
+    - .env.dev
+  volumes:
+    # Persist MLflow DB and artifacts across container restarts
+    - mlflow_data:/app/mlruns
+    - mlflow_db:/app
+    # Persist processed outputs
+    - ./data:/app/data
+    - ./logs:/app/logs
+  networks:
+    - monitoring
 
 services:
-  monitoring-system:
-    build: .
+  # ---------------------------------------------------------------------------
+  # MLflow tracking server
+  # ---------------------------------------------------------------------------
+  mlflow:
+    <<: *common
+    container_name: mlflow-server
+    command: >
+      mlflow server
+        --host 0.0.0.0
+        --port 5000
+        --backend-store-uri sqlite:////app/mlflow.db
+        --default-artifact-root /app/mlruns
+    ports:
+      - "5000:5000"
+    environment:
+      - MLFLOW_TRACKING_URI=sqlite:////app/mlflow.db
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Monitoring pipeline (run-and-exit)
+  # ---------------------------------------------------------------------------
+  pipeline:
+    <<: *common
+    container_name: monitoring-pipeline
+    command: python src/main.py
+    environment:
+      - ENV=dev
+      - MLFLOW_TRACKING_URI=sqlite:///mlflow.db
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    restart: "no"
+
+  # ---------------------------------------------------------------------------
+  # Streamlit dashboard
+  # ---------------------------------------------------------------------------
+  dashboard:
+    <<: *common
+    container_name: monitoring-dashboard
+    command: >
+      streamlit run src/dashboard/app.py
+        --server.port=8501
+        --server.address=0.0.0.0
+        --server.headless=true
+        --browser.gatherUsageStats=false
     ports:
       - "8501:8501"
-    env_file:
-      - .env.dev
+    environment:
+      - ENV=dev
+      - MLFLOW_TRACKING_URI=sqlite:///mlflow.db
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  mlflow_data:
+  mlflow_db:
+
+networks:
+  monitoring:
+    driver: bridge
